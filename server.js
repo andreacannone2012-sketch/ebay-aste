@@ -17,25 +17,54 @@ async function token(){
  const r=await fetch('https://api.ebay.com/identity/v1/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Authorization:'Basic '+Buffer.from(appId+':'+certId).toString('base64')},body:'grant_type=client_credentials&scope='+encodeURIComponent('https://api.ebay.com/oauth/api_scope')});
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('Token eBay: '+(j.error_description||r.status));
  tok={v:j.access_token,exp:Date.now()+(j.expires_in-120)*1000};return tok.v}
-// ---------- modalità senza chiavi: lettura della pagina pubblica ----------
+// ---------- modalità senza chiavi: Chromium reale ----------
+const puppeteer=require('puppeteer-core');
 const TLD={EBAY_IT:'it',EBAY_DE:'de',EBAY_FR:'fr',EBAY_ES:'es',EBAY_GB:'co.uk',EBAY_US:'com'},CUR={EBAY_IT:'EUR',EBAY_DE:'EUR',EBAY_FR:'EUR',EBAY_ES:'EUR',EBAY_GB:'GBP',EBAY_US:'USD'};
-const num=s=>{s=String(s).replace(/[^\d.,]/g,'');s=/,\d{1,2}$/.test(s)?s.replace(/\./g,'').replace(',','.'):s.replace(/,/g,'');return +s};
-const meta=(h,p)=>{const m=h.match(new RegExp('<meta[^>]+(?:property|name|itemprop)=["\']'+p+'["\'][^>]*content=["\']([^"\']*)["\']','i'))||h.match(new RegExp('<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:property|name|itemprop)=["\']'+p+'["\']','i'));return m&&m[1]};
-const unesc=s=>(s||'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>');
-async function scrapeItem(id){
- const mk=db.settings.marketplace;
- const r=await fetch('https://www.ebay.'+(TLD[mk]||'it')+'/itm/'+id,{headers:{'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','Accept':'text/html,application/xhtml+xml','Accept-Language':'it-IT,it;q=0.9,en;q=0.8'}});
- if(r.status===404)return{gone:true};
- const h=await r.text();
- if(!r.ok||/Pardon Our Interruption|captcha|splashui\/challenge/i.test(h.slice(0,30000)))throw new Error('eBay ha bloccato la lettura della pagina: riprova più tardi oppure usa le chiavi API');
- let price=meta(h,'price'),cur=meta(h,'priceCurrency');
- if(!price){const m=h.match(/x-price-primary[\s\S]{0,400}?>\s*((?:EUR|US \$|GBP|£|€|\$)\s*[\d.,]+)/i);if(m){price=m[1];cur=/£|GBP/.test(m[1])?'GBP':/\$/.test(m[1])?'USD':'EUR'}}
- if(!price&&/questa inserzione (?:è|e') terminata|this listing has ended|dieses angebot wurde beendet|cette annonce est termin|ha finalizado/i.test(h))return{gone:true};
- price=num(price||'');if(!(price>0))throw new Error('Prezzo non leggibile: la pagina è cambiata o è stata bloccata');
- const bm=h.match(/x-bid-count[\s\S]{0,400}?(\d+)\s*(?:offert|bid|gebot|ench|puja)/i)||h.match(/(\d+)\s*(?:offert[ae]|bids?\b|gebote?\b)/i);
- let end=null;const em=h.match(/"(?:endTime|itemEndDate|validThrough)"\s*:\s*"(\d{4}-[^"]+)"/);if(em)end=Date.parse(em[1]);
- if(!end){const t=h.match(/ux-timer__text[^>]*>([^<]{2,60})</);if(t){const g=x=>{const m=t[1].match(x);return m?+m[1]:0};const ms=((g(/(\d+)\s*(?:g|d|T)\b/)*24+g(/(\d+)\s*(?:h|Std)/))*60+g(/(\d+)\s*m(?:in)?\b/))*60000+g(/(\d+)\s*s\b/)*1000;if(ms)end=Date.now()+ms}}
- return{title:unesc(meta(h,'og:title')||'Oggetto '+id).replace(/\s*\|\s*eBay.*$/i,''),url:r.url,image:meta(h,'og:image'),price,cur:cur||CUR[mk],bids:bm?+bm[1]:0,endsAt:end||null,auction:/x-bid-count|ux-timer/i.test(h)}}
+const num=s=>{s=String(s||'').replace(/[^\d.,]/g,'');s=/^\d{1,3}(\.\d{3})+$/.test(s)?s.replace(/\./g,''):/,\d{1,2}$/.test(s)?s.replace(/\./g,'').replace(',','.'):s.replace(/,/g,'');return +s};
+const rel=t=>{t=String(t||'').replace(/\(.*?\)/g,'');const g=x=>{const m=t.match(x);return m?+m[1]:0};
+ return(((g(/(\d+)\s*(?:giorn[oi]|days?|Tage?|g|d|T)\b/)*24+g(/(\d+)\s*(?:ore|ora|hrs?|Std|h)\b/))*60+g(/(\d+)\s*(?:minut[oi]|mins?|m)\b/))*60+g(/(\d+)\s*(?:secondi|sec|s)\b/))*1000};
+let browser=null,lock=Promise.resolve(),lastScrape=null;
+async function getBrowser(){
+ if(browser&&browser.connected)return browser;
+ for(const f of['SingletonLock','SingletonCookie','SingletonSocket'])fs.rmSync(path.join(DIR,'chrome',f),{force:true});
+ browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/chromium',headless:true,userDataDir:path.join(DIR,'chrome'),ignoreDefaultArgs:['--enable-automation'],
+  args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--disable-blink-features=AutomationControlled','--lang=it-IT','--window-size=1366,900']});
+ browser.on('disconnected',()=>{browser=null});return browser}
+const scrapeItem=id=>{const p=lock.then(()=>scrapeOnce(id));lock=p.catch(()=>{});return p};
+async function scrapeOnce(id){
+ const mk=db.settings.marketplace,url='https://www.ebay.'+(TLD[mk]||'it')+'/itm/'+id,dbg=lastScrape={id,at:new Date().toISOString(),url};
+ const b=await getBrowser(),page=await b.newPage();
+ try{
+  const ver=(await b.version()).split('/')[1];
+  await page.setUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/'+ver+' Safari/537.36');
+  await page.setExtraHTTPHeaders({'Accept-Language':'it-IT,it;q=0.9,en;q=0.8'});
+  await page.setViewport({width:1366,height:900});
+  await page.evaluateOnNewDocument(()=>{Object.defineProperty(navigator,'webdriver',{get:()=>undefined});Object.defineProperty(navigator,'languages',{get:()=>['it-IT','it','en']});window.chrome=window.chrome||{runtime:{}}});
+  await page.setRequestInterception(true);
+  page.on('request',r=>['image','media','font'].includes(r.resourceType())?r.abort():r.continue());
+  const resp=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+  dbg.status=resp&&resp.status();
+  await page.waitForSelector('.x-price-primary,.d-statusmessage,h1',{timeout:8000}).catch(()=>{});
+  await page.click('#gdpr-banner-accept',{timeout:1000}).catch(()=>{});
+  const d=await page.evaluate(()=>{
+   const t=q=>{const e=document.querySelector(q);return e?e.textContent.replace(/\s+/g,' ').trim():null};
+   const m=p=>{const e=document.querySelector('meta[property="'+p+'"],meta[itemprop="'+p+'"],meta[name="'+p+'"]');return e?e.content:null};
+   const em=document.documentElement.outerHTML.match(/"(?:endTime|itemEndDate|validThrough)"\s*:\s*"(\d{4}-[^"]+)"/);
+   return{title:t('h1.x-item-title__mainTitle')||t('h1')||m('og:title'),price:t('.x-price-primary')||m('price'),bids:t('.x-bid-count')||t('[data-testid="x-bid-count"]'),
+    timer:t('.x-timer-module .ux-timer__text')||t('.ux-timer__text')||t('.x-end-time'),status:t('.d-statusmessage'),image:m('og:image'),curMeta:m('priceCurrency'),iso:em&&em[1],
+    pageTitle:document.title,body:document.body?document.body.innerText.replace(/\s+/g,' ').slice(0,300):''}});
+  Object.assign(dbg,{finalUrl:page.url(),pageTitle:d.pageTitle,found:{title:d.title,price:d.price,bids:d.bids,timer:d.timer,iso:d.iso,status:d.status},body:d.body});
+  if(d.status&&/terminata|has ended|beendet|termin[ée]e|finalizad/i.test(d.status))return{gone:true};
+  const price=num((String(d.price||'').match(/\d[\d.,]*/)||[''])[0]);
+  if(!(price>0)){
+   const blocked=[403,429,503].includes(dbg.status)||/splashui|captcha|challenge/i.test(page.url())||/pardon|robot|access denied|security|verific|blocked/i.test(d.pageTitle||'');
+   throw new Error(blocked?'eBay ha bloccato la lettura (apri /api/debug per i dettagli)':'Pagina letta ma prezzo non trovato (apri /api/debug per i dettagli)')}
+  const txt=String(d.price||''),bm=String(d.bids||'').match(/(\d+)/);
+  let end=d.iso?Date.parse(d.iso):null,rough=false;if(!end){const ms=rel(d.timer);if(ms){end=Date.now()+ms;rough=true}}
+  return{title:d.title||'Oggetto '+id,url:page.url().split('?')[0],image:d.image,price,cur:/£|GBP/.test(txt)?'GBP':/US\s*\$|\$|USD/.test(txt)?'USD':/€|EUR/.test(txt)?'EUR':d.curMeta||CUR[mk],bids:bm?+bm[1]:0,endsAt:end||null,rough,auction:!!(d.bids||d.timer)}
+ }catch(e){dbg.error=e.message;await page.screenshot({path:path.join(DIR,'debug.png')}).catch(()=>{});throw e}
+ finally{await page.close().catch(()=>{})}}
+
 async function fetchItem(id){
  if(!db.settings.appId||!db.settings.certId)return scrapeItem(id);
  const r=await fetch('https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id='+id,{headers:{Authorization:'Bearer '+await token(),'X-EBAY-C-MARKETPLACE-ID':db.settings.marketplace}});
@@ -57,12 +86,13 @@ function inQuiet(){const q=db.settings.quiet;if(!q.on)return false;const d=new D
 const apply=(a,n)=>Object.assign(a,{title:n.title,url:n.url,image:n.image,price:n.price,cur:n.cur,bids:n.bids,endsAt:n.endsAt,auction:n.auction});
 
 // ---------- controllo di una singola asta ----------
-async function check(a){
+async function check(a,pre){
  a.lastCheck=Date.now();
  try{
-  const n=await fetchItem(a.id);a.error=null;
+  const n=pre||await fetchItem(a.id);a.error=null;
+  if(n.rough&&n.endsAt&&a.endsAt&&Math.abs(n.endsAt-a.endsAt)<144e5)n.endsAt=Math.max(n.endsAt,a.endsAt);
   const st=a.state=a.state||{};st.fired=st.fired||[];
-  if(n.gone||(n.endsAt&&n.endsAt<Date.now()-3000)){
+  if(n.gone||(n.endsAt&&n.endsAt<Date.now()-(n.rough?120000:3000))){
    if(!n.gone)apply(a,n);
    a.status='ended';
    if(rule(a,'onEnd'))await push('Asta conclusa: '+short(a.title),'Prezzo finale '+fmt(a.price,a.cur)+' · '+a.bids+' offerte',a.url,'a'+a.id);
@@ -118,15 +148,17 @@ if(process.env.APP_PASSWORD)app.use((q,r,n)=>{const h=(q.headers.authorization||
 const pub=()=>({settings:{...db.settings,certId:undefined,hasCert:!!db.settings.certId},auctions:db.auctions,vapid:db.vapid.publicKey,subs:db.subs.length});
 const find=(q)=>db.auctions.find(x=>x.id===q.params.id);
 app.get('/icon-:s.png',(q,r)=>{const s=+q.params.s;if(![192,512].includes(s))return r.sendStatus(404);r.type('png').send(icons[s]=icons[s]||png(s))});
+app.get('/api/debug',(q,r)=>r.json(lastScrape||{info:'Nessuna lettura ancora'}));
+app.get('/api/debug.png',(q,r)=>r.sendFile(path.join(DIR,'debug.png'),e=>{if(e&&!r.headersSent)r.sendStatus(404)}));
 app.get('/api/state',(q,r)=>r.json(pub()));
 app.put('/api/settings',(q,r)=>{const b=q.body,s=db.settings;for(const k of['appId','marketplace','pollSec','fastPollSec'])if(b[k]!==undefined)s[k]=b[k];if(b.certId)s.certId=b.certId;if(b.quiet)s.quiet={...s.quiet,...b.quiet};if(b.defaults)s.defaults={...s.defaults,...b.defaults};tok.v=null;save();r.json(pub())});
 app.post('/api/auctions',async(q,r)=>{
  const m=String(q.body.url||'').match(/(?:\/itm\/(?:[^\/?]+\/)?|^\s*)(\d{9,14})/);
  if(!m)return r.status(400).json({error:'Link o numero oggetto non valido'});
  if(db.auctions.some(a=>a.id===m[1]))return r.status(409).json({error:'Già nella lista'});
- try{const n=await fetchItem(m[1]);if(n.gone)return r.status(404).json({error:'Oggetto non trovato o asta già conclusa'})}catch(e){return r.status(502).json({error:e.message})}
+ let n0;try{n0=await fetchItem(m[1]);if(n0.gone)return r.status(404).json({error:'Oggetto non trovato o asta già conclusa'})}catch(e){return r.status(502).json({error:e.message})}
  const a={id:m[1],title:'…',history:[],rules:{},state:{fired:[]},addedAt:Date.now()};
- db.auctions.unshift(a);await check(a);r.json(pub())});
+ db.auctions.unshift(a);await check(a,n0);r.json(pub())});
 app.patch('/api/auctions/:id',(q,r)=>{const a=find(q);if(!a)return r.sendStatus(404);if(q.body.rules)a.rules=q.body.rules;a.state.th=false;a.state.mx=false;save();r.json(pub())});
 app.delete('/api/auctions/:id',(q,r)=>{db.auctions=db.auctions.filter(x=>x.id!==q.params.id);save();r.json(pub())});
 app.post('/api/auctions/:id/refresh',async(q,r)=>{const a=find(q);if(!a)return r.sendStatus(404);await check(a);r.json(pub())});
