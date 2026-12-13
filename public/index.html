@@ -1,0 +1,73 @@
+<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Aste eBay</title>
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#14303a"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
+<style>
+:root{--bg:#eef1f0;--card:#fff;--ink:#12262e;--mute:#5d7078;--line:#d5dddb;--acc:#14303a;--onacc:#fff;--up:#d6452f;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1b20;--card:#16282f;--ink:#e8efee;--mute:#92a6ad;--line:#27404a;--acc:#ffc457;--onacc:#14303a;--up:#ff7a63}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top) 12px calc(24px + env(safe-area-inset-bottom));max-width:640px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 0 8px}h1{font-size:22px;margin:0;letter-spacing:-.01em}h2,h3{margin:16px 0 6px}h3{font-size:15px}
+button,input,select{font:inherit;color:inherit}button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 12px;cursor:pointer}button.pri,#add button{background:var(--acc);color:var(--onacc);border-color:var(--acc);font-weight:600}
+#gear{font-size:20px;padding:4px 10px}#add{display:flex;gap:8px;margin-bottom:12px}#add input{flex:1;min-width:0}
+input:not([type=checkbox]),select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}.card.off{opacity:.6}
+.top{display:flex;gap:10px;align-items:flex-start}.top img,.ph{width:64px;height:64px;border-radius:8px;object-fit:cover;background:var(--line);flex:none}
+.inf{flex:1;min-width:0}.t{color:var(--ink);font-weight:600;text-decoration:none;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{color:var(--mute);font-size:13px;margin-top:2px}.pr{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sp{width:100%;height:28px;margin-top:8px}.err{color:var(--up);margin:6px 0 0;font-size:13px}.act{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.panel{margin-top:10px;padding-top:6px;border-top:1px solid var(--line)}.row{display:flex;gap:10px;align-items:center;padding:6px 0}.col{display:block;padding:6px 0}.col span{display:block;color:var(--mute);font-size:13px;margin-bottom:3px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.hint{color:var(--mute);font-size:13px;margin:0}.empty{text-align:center;color:var(--mute);padding:40px 16px}
+dialog{width:min(560px,94vw);max-height:90vh;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);padding:4px 16px 16px}dialog::backdrop{background:#0008}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw}#toast.on{opacity:1}
+</style></head><body>
+<header><h1>Aste eBay</h1><button id="gear" aria-label="Impostazioni">⚙</button></header>
+<form id="add"><input id="url" placeholder="Incolla il link dell'asta o il numero oggetto" required><button>Aggiungi</button></form>
+<main id="list"></main><dialog id="dlg"></dialog><div id="toast"></div>
+<script>
+const F=[['onAnyRise','Avvisami a ogni rilancio','b'],['minRise','…ma solo se sale di almeno (€)','n'],['aboveThreshold','Avvisami quando il prezzo supera (€), anche se non hai offerto','n'],['repeatAbove','…e ripeti a ogni rilancio sopra la soglia','b'],['maxPrice','Il mio massimo: avvisa se viene superato (€)','n'],['onBidCount','Avvisami quando aumentano le offerte','b'],['endingMinutes','Avvisi prima della fine (minuti, es. 60,15,5)','l'],['onEnd','Avvisami a fine asta con il prezzo finale','b']];
+let S;const $=s=>document.querySelector(s);
+const esc=s=>{const d=document.createElement('div');d.textContent=s==null?'':s;return d.innerHTML.replace(/"/g,'&quot;')};
+const eur=(p,c)=>p==null||isNaN(p)?'—':new Intl.NumberFormat('it-IT',{style:'currency',currency:c||'EUR'}).format(p);
+const left=t=>{if(!t)return'';let s=(t-Date.now())/1000;if(s<=0)return'conclusa';const d=s/86400|0,h=s%86400/3600|0,m=s%3600/60|0;return d?`${d}g ${h}h`:h?`${h}h ${m}m`:`${m}m ${s%60|0}s`};
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),3500)}
+const api=async(m,u,b)=>{const r=await fetch('/api/'+u,{method:m,headers:{'Content-Type':'application/json'},body:b&&JSON.stringify(b)});if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||r.status)}return r.status===204?null:r.json()};
+const fld=(k,l,t,v)=>t==='b'?`<label class="row"><input type="checkbox" data-k="${k}" data-t="b" ${v?'checked':''}><span>${l}</span></label>`:`<label class="col"><span>${l}</span><input data-k="${k}" data-t="${t}" ${t==='n'?'type="number" step="0.01" min="0" inputmode="decimal"':''} value="${t==='l'?(v||[]).join(','):v==null?'':v}"></label>`;
+const fields=v=>F.map(([k,l,t])=>fld(k,l,t,v[k])).join('');
+const read=root=>{const o={};root.querySelectorAll('[data-k]').forEach(e=>{const t=e.dataset.t,k=e.dataset.k;o[k]=t==='b'?e.checked:t==='n'?(e.value===''?null:+e.value):e.value.split(',').map(x=>+x.trim()).filter(x=>x>0)});return o};
+const spark=a=>{const h=a.history||[];if(h.length<2)return'';const p=h.map(x=>x.p),lo=Math.min(...p),hi=Math.max(...p),w=300,H=28;const pts=p.map((v,i)=>(i/(p.length-1)*w).toFixed(1)+','+(H-2-(hi===lo?(H-4)/2:(v-lo)/(hi-lo)*(H-4))).toFixed(1)).join(' ');return`<svg class="sp" viewBox="0 0 ${w} ${H}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="var(--up)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`};
+function card(a){const ended=a.status==='ended',custom=a.rules&&Object.keys(a.rules).length;
+return`<article class="card ${ended?'off':''}" data-id="${a.id}"><div class="top">${a.image?`<img src="${esc(a.image)}" alt="" loading="lazy">`:'<div class="ph"></div>'}<div class="inf"><a class="t" href="${esc(a.url||'#')}" target="_blank" rel="noopener">${esc(a.title)}</a><div class="meta"><span data-end="${ended?'':a.endsAt||''}">${ended?'conclusa':left(a.endsAt)}</span> · ${a.bids||0} offerte${a.auction===false?' · non è un\'asta':''}</div></div><div class="pr">${eur(a.price,a.cur)}</div></div>${spark(a)}${a.error?`<p class="err">${esc(a.error)}</p>`:''}
+<div class="act"><button data-a="rules">Regole${custom?' (personalizzate)':''}</button><button data-a="ref">Aggiorna</button><button data-a="del">Rimuovi</button></div>
+<div class="panel" hidden>${fields({...S.settings.defaults,...a.rules})}<div class="act"><button class="pri" data-a="save">Salva</button><button data-a="reset">Usa i predefiniti</button></div></div></article>`}
+function render(force){if(!force&&document.querySelector('.panel:not([hidden])'))return;$('#list').innerHTML=S.auctions.map(card).join('')||'<p class="empty">Nessuna asta. Incolla un link eBay qui sopra per iniziare.</p>'}
+async function load(){try{S=await api('GET','state');render()}catch(e){}}
+$('#list').onclick=async e=>{const b=e.target.closest('button');if(!b)return;const c=b.closest('.card'),id=c.dataset.id,a=b.dataset.a,p=c.querySelector('.panel');
+ try{if(a==='rules')p.hidden=!p.hidden;
+  else{if(a==='del'&&!confirm('Rimuovere questa asta?'))return;
+   if(a==='save'){S=await api('PATCH','auctions/'+id,{rules:read(p)});toast('Regole salvate')}
+   else if(a==='reset'){S=await api('PATCH','auctions/'+id,{rules:{}});toast('Ora usa i predefiniti')}
+   else if(a==='ref')S=await api('POST','auctions/'+id+'/refresh');
+   else if(a==='del')S=await api('DELETE','auctions/'+id);
+   render(true)}}catch(err){toast(err.message)}};
+$('#add').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{S=await api('POST','auctions',{url:$('#url').value});$('#url').value='';render(true);toast('Asta aggiunta')}catch(err){toast(err.message)}b.disabled=false};
+const b64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(s.length/4)*4,'=')),c=>c.charCodeAt(0));
+async function enablePush(){if(!('serviceWorker'in navigator&&'PushManager'in window))return toast('Servono HTTPS e un browser compatibile');if(await Notification.requestPermission()!=='granted')return toast('Permesso negato');const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64(S.vapid)});await api('POST','subscribe',sub.toJSON());toast('Notifiche attivate su questo dispositivo')}
+$('#gear').onclick=()=>{const s=S.settings,q=s.quiet;$('#dlg').innerHTML=`<h2>Impostazioni</h2>
+<h3>Account eBay</h3><p class="hint">Chiavi gratuite su developer.ebay.com (set Production): App ID = Client ID, Cert ID = Client Secret.</p>
+<label class="col"><span>App ID</span><input id="appId" autocomplete="off" value="${esc(s.appId)}"></label>
+<label class="col"><span>Cert ID ${s.hasCert?'(già salvato, lascia vuoto per non cambiarlo)':''}</span><input id="certId" type="password" autocomplete="off"></label>
+<label class="col"><span>Sito eBay</span><select id="mkt">${['EBAY_IT','EBAY_DE','EBAY_FR','EBAY_ES','EBAY_GB','EBAY_US'].map(m=>`<option ${m===s.marketplace?'selected':''}>${m}</option>`).join('')}</select></label>
+<h3>Controlli</h3>
+<label class="col"><span>Controlla ogni (secondi)</span><input id="poll" type="number" min="30" value="${s.pollSec}"></label>
+<label class="col"><span>Negli ultimi 10 minuti controlla ogni (secondi)</span><input id="fast" type="number" min="10" value="${s.fastPollSec}"></label>
+<label class="row"><input type="checkbox" id="qon" ${q.on?'checked':''}><span>Non disturbare: i rilanci aspettano, gli avvisi di fine asta arrivano comunque</span></label>
+<div class="two"><label class="col"><span>Dalle</span><input id="qf" type="time" value="${q.from}"></label><label class="col"><span>Alle</span><input id="qt" type="time" value="${q.to}"></label></div>
+<h3>Regole predefinite</h3><p class="hint">Valgono per tutte le aste, salvo regole personalizzate sulla singola asta.</p><div id="defs">${fields(s.defaults)}</div>
+<h3>Notifiche (${S.subs} dispositivi)</h3><div class="act"><button id="en">Attiva su questo dispositivo</button><button id="tst">Invia prova</button></div>
+<div class="act"><button id="cl">Chiudi</button><button id="sv" class="pri">Salva</button></div>`;
+ $('#en').onclick=()=>enablePush().catch(e=>toast(e.message));$('#tst').onclick=()=>api('POST','test').catch(e=>toast(e.message));$('#cl').onclick=()=>$('#dlg').close();
+ $('#sv').onclick=async()=>{try{S=await api('PUT','settings',{appId:$('#appId').value.trim(),certId:$('#certId').value.trim(),marketplace:$('#mkt').value,pollSec:+$('#poll').value,fastPollSec:+$('#fast').value,quiet:{on:$('#qon').checked,from:$('#qf').value,to:$('#qt').value},defaults:read($('#defs'))});$('#dlg').close();render(true);toast('Impostazioni salvate')}catch(e){toast(e.message)}};
+ $('#dlg').showModal()};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js');
+setInterval(()=>document.querySelectorAll('[data-end]').forEach(e=>{if(e.dataset.end)e.textContent=left(+e.dataset.end)}),1000);
+load().then(()=>{if(S&&!S.settings.appId)$('#gear').click()});setInterval(load,15000);
+</script></body></html>

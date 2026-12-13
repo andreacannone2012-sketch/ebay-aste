@@ -1,0 +1,52 @@
+name: ebay-aste
+services:
+  ebay-aste:
+    image: ghcr.io/TUOUSER/ebay-aste:latest
+    container_name: ebay-aste
+    restart: unless-stopped
+    ports:
+      - "8095:8080"
+    environment:
+      TZ: Europe/Rome
+      APP_PASSWORD: ""
+    volumes:
+      - /DATA/AppData/ebay-aste/data:/data
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_us: Time zone
+            it_it: Fuso orario
+        - container: APP_PASSWORD
+          description:
+            en_us: Optional password (any username)
+            it_it: Password opzionale (qualsiasi nome utente)
+      ports:
+        - container: "8080"
+          description:
+            en_us: Web UI
+            it_it: Interfaccia web
+      volumes:
+        - container: /data
+          description:
+            en_us: Database and push keys
+            it_it: Database e chiavi push
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: ebay-aste
+  author: me
+  category: Utilities
+  index: /
+  port_map: "8095"
+  scheme: http
+  title:
+    en_us: eBay Auctions
+    it_it: Aste eBay
+  tagline:
+    en_us: Watch eBay auctions and get push alerts
+    it_it: Tieni d'occhio le aste eBay con notifiche push
+  description:
+    en_us: Tracks the eBay auctions you add and sends push notifications with fully customizable rules.
+    it_it: Controlla le aste eBay che aggiungi e invia notifiche push con regole completamente personalizzabili.
