@@ -17,7 +17,27 @@ async function token(){
  const r=await fetch('https://api.ebay.com/identity/v1/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Authorization:'Basic '+Buffer.from(appId+':'+certId).toString('base64')},body:'grant_type=client_credentials&scope='+encodeURIComponent('https://api.ebay.com/oauth/api_scope')});
  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error('Token eBay: '+(j.error_description||r.status));
  tok={v:j.access_token,exp:Date.now()+(j.expires_in-120)*1000};return tok.v}
+// ---------- modalità senza chiavi: lettura della pagina pubblica ----------
+const TLD={EBAY_IT:'it',EBAY_DE:'de',EBAY_FR:'fr',EBAY_ES:'es',EBAY_GB:'co.uk',EBAY_US:'com'},CUR={EBAY_IT:'EUR',EBAY_DE:'EUR',EBAY_FR:'EUR',EBAY_ES:'EUR',EBAY_GB:'GBP',EBAY_US:'USD'};
+const num=s=>{s=String(s).replace(/[^\d.,]/g,'');s=/,\d{1,2}$/.test(s)?s.replace(/\./g,'').replace(',','.'):s.replace(/,/g,'');return +s};
+const meta=(h,p)=>{const m=h.match(new RegExp('<meta[^>]+(?:property|name|itemprop)=["\']'+p+'["\'][^>]*content=["\']([^"\']*)["\']','i'))||h.match(new RegExp('<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:property|name|itemprop)=["\']'+p+'["\']','i'));return m&&m[1]};
+const unesc=s=>(s||'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>');
+async function scrapeItem(id){
+ const mk=db.settings.marketplace;
+ const r=await fetch('https://www.ebay.'+(TLD[mk]||'it')+'/itm/'+id,{headers:{'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36','Accept':'text/html,application/xhtml+xml','Accept-Language':'it-IT,it;q=0.9,en;q=0.8'}});
+ if(r.status===404)return{gone:true};
+ const h=await r.text();
+ if(!r.ok||/Pardon Our Interruption|captcha|splashui\/challenge/i.test(h.slice(0,30000)))throw new Error('eBay ha bloccato la lettura della pagina: riprova più tardi oppure usa le chiavi API');
+ let price=meta(h,'price'),cur=meta(h,'priceCurrency');
+ if(!price){const m=h.match(/x-price-primary[\s\S]{0,400}?>\s*((?:EUR|US \$|GBP|£|€|\$)\s*[\d.,]+)/i);if(m){price=m[1];cur=/£|GBP/.test(m[1])?'GBP':/\$/.test(m[1])?'USD':'EUR'}}
+ if(!price&&/questa inserzione (?:è|e') terminata|this listing has ended|dieses angebot wurde beendet|cette annonce est termin|ha finalizado/i.test(h))return{gone:true};
+ price=num(price||'');if(!(price>0))throw new Error('Prezzo non leggibile: la pagina è cambiata o è stata bloccata');
+ const bm=h.match(/x-bid-count[\s\S]{0,400}?(\d+)\s*(?:offert|bid|gebot|ench|puja)/i)||h.match(/(\d+)\s*(?:offert[ae]|bids?\b|gebote?\b)/i);
+ let end=null;const em=h.match(/"(?:endTime|itemEndDate|validThrough)"\s*:\s*"(\d{4}-[^"]+)"/);if(em)end=Date.parse(em[1]);
+ if(!end){const t=h.match(/ux-timer__text[^>]*>([^<]{2,60})</);if(t){const g=x=>{const m=t[1].match(x);return m?+m[1]:0};const ms=((g(/(\d+)\s*(?:g|d|T)\b/)*24+g(/(\d+)\s*(?:h|Std)/))*60+g(/(\d+)\s*m(?:in)?\b/))*60000+g(/(\d+)\s*s\b/)*1000;if(ms)end=Date.now()+ms}}
+ return{title:unesc(meta(h,'og:title')||'Oggetto '+id).replace(/\s*\|\s*eBay.*$/i,''),url:r.url,image:meta(h,'og:image'),price,cur:cur||CUR[mk],bids:bm?+bm[1]:0,endsAt:end||null,auction:/x-bid-count|ux-timer/i.test(h)}}
 async function fetchItem(id){
+ if(!db.settings.appId||!db.settings.certId)return scrapeItem(id);
  const r=await fetch('https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id='+id,{headers:{Authorization:'Bearer '+await token(),'X-EBAY-C-MARKETPLACE-ID':db.settings.marketplace}});
  const j=await r.json().catch(()=>({}));
  if(r.status===404||(j.errors||[]).some(e=>e.errorId===11001))return{gone:true};
@@ -75,7 +95,7 @@ setInterval(async()=>{
  for(const a of db.auctions){
   if(a.status==='ended'||busy.has(a.id))continue;
   const left=a.endsAt?a.endsAt-Date.now():1e12,s=db.settings;
-  const iv=(left<6e5?s.fastPollSec:left<36e5?Math.min(60,s.pollSec):s.pollSec)*1000;
+  const noApi=!s.appId||!s.certId,iv=Math.max(noApi?45:0,left<6e5?s.fastPollSec:left<36e5?Math.min(60,s.pollSec):s.pollSec)*1000;
   if(Date.now()-(a.lastCheck||0)>=iv){busy.add(a.id);await check(a);busy.delete(a.id)}
  }
 },5000);
